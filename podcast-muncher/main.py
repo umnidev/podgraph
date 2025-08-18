@@ -859,7 +859,7 @@ class PodcastEpisode:
             text_input = f"{p['speaker']} said: \n {p['text']}"
             text_inputs.append(text_input)
 
-        embeddings = self._generate_document_embedding([text_inputs])
+        embeddings = self._generate_paragraphs_embedding([text_inputs])
 
         # Access the results and extract embeddings
         embedding_results = embeddings.results
@@ -891,11 +891,8 @@ class PodcastEpisode:
                         f"Failed to save embedding for paragraph {p['id']}."
                     )
 
-    def _generate_document_embedding(self, inputs: List[List[str]]):
-        """Generate document embeddings using VoyageAI."""
-        logging.info(
-            f"Generating document embeddings for {len(inputs)} inputs."
-        )
+    def _generate_paragraphs_embedding(self, inputs: List[List[str]]):
+        """Generate paragraphs embeddings using VoyageAI."""
         vo = voyageai.Client(api_key=os.getenv("VOYAGE_API_KEY"))
         embeddings = vo.contextualized_embed(
             inputs=inputs,
@@ -903,11 +900,6 @@ class PodcastEpisode:
             output_dimension=512,
             input_type="document",
         )
-        # ContextualizedEmbeddingsObject
-        logging.info(
-            f"Generated embeddings with {embeddings.total_tokens} tokens."
-        )
-        # logging.info(f"Embedding results: {embeddings.results}")
         return embeddings
 
 
@@ -946,7 +938,7 @@ class Paragraph:
 
         # create extracted entities and relations in the graph
         ner_ids = self._create_entities(pred)
-        self._create_relations(pred, ner_ids)
+        self._create_claims(pred, ner_ids)
 
     def _debug_log_pred(self, pred):
         """Log the prediction details for debugging."""
@@ -1039,8 +1031,8 @@ class Paragraph:
 
         return ner_ids
 
-    def _create_relations(self, pred, ner_ids):
-        """Create relations between entities based on the prediction."""
+    def _create_claims(self, pred, ner_ids):
+        """Create relations as claims between entities based on the prediction."""
         if not pred.relations:
             logging.debug("No relations to create.")
             return
@@ -1067,16 +1059,16 @@ class Paragraph:
             MATCH (s), (t)
             WHERE id(s) = $source_id 
               AND id(t) = $target_id
-            MERGE (s)-[r:CLAIM]->(t)
+            MERGE (s)-[c:CLAIM]->(t)
             SET 
-                r.title = $title,
-                r.updated_at = datetime(), 
-                r.confidence = $confidence, 
-                r.ner_version = $ner_version,
-                r.description = $description,
-                r.dbo_type = $dbo_type,
-                r.source_paragraph_id = $source_paragraph_id
-            RETURN s, t, r
+                c.title = $title,
+                c.updated_at = datetime(), 
+                c.confidence = $confidence, 
+                c.ner_version = $ner_version,
+                c.description = $description,
+                c.dbo_type = $dbo_type,
+                c.source_paragraph_id = $source_paragraph_id
+            RETURN s, t, c
             """
             records, summary, keys = memgraph_query(
                 query,
@@ -1696,22 +1688,99 @@ def clear_memgraph():
         logging.info("Cleared all nodes and edges in Memgraph.")
 
 
-# def debug_llm():
-#     """Debug LLM functionality."""
-#     from dspy import ChainOfThought
+def ask_graph():
+    """
+    This needs to be a Class.
 
-#     # Example usage of dspy
-#     reply = lm("")
-#     print("LLM Reply:", reply)
+    Full GraphRAG implementation for the graph.
+    - research SOTA pipelines
+    - rewrite query
+    - make a plan, based on available sources:
+        - vector search on nodes
+        - vector search on edges
+        - find PIVOT node(s), expand from there
+        - communities
+        - multiplpe steps
+    - use pre-defined cypher queries (ie. fetch methods with params)
+    - no need to for freestyle cypher really
+    - rerank results, clean up context
+    - add references to everything, incl. podcastepisode, speaker, paragraph, audio clip (?)
+    - use different models, incl. reasoning
+    - write answer
+    - review answer, check statements, references
+    - rewrite answer, different lengths.
+
+    # TODO:
+    # - move to VM, run continually
+    #   - add python server for downloads, and configure static IP. (Add firewall on VM)
+    # - add frontend
+    # podscript.graphlab.ai
+    """
+    pass
+
+
+def vector_query_graph(index_name: str, query: str):
+    print(f"Running vector query on index: {index_name} with query: {query}")
+
+    # get query embeddings
+    query_embeddings = _generate_query_embedding(query)
+    if not query_embeddings or not query_embeddings.results:
+        logging.error("No query embeddings found. Exiting.")
+        return []
+
+    query_embedding = query_embeddings.results[0].embeddings[0]
+    if not query_embedding:
+        logging.error("No query embedding found. Exiting.")
+        return []
+
+    # run vector query
+    query = """
+    CALL vector_search.search($index_name, 1, $query_embedding) YIELD * RETURN *;
+    """
+    records, summary, keys = memgraph_query(
+        query,
+        index_name=index_name,
+        query_embedding=query_embedding,
+    )
+    if not records or len(records) == 0:
+        logging.warning("No results found for the vector query.")
+        return []
+
+    # extract results
+    results = []
+    for record in records:
+        print(f"Found record: {record}")
+
+
+def _generate_query_embedding(query: str):
+    """Generate paragraphs embeddings using VoyageAI."""
+    vo = voyageai.Client(api_key=os.getenv("VOYAGE_API_KEY"))
+    embeddings = vo.contextualized_embed(
+        inputs=[[query]],
+        model="voyage-context-3",
+        output_dimension=512,
+        input_type="query",
+    )
+    return embeddings
+
+
+def debug_llm():
+    """Debug LLM functionality."""
+    # from dspy import ChainOfThought
+
+    # Example usage of dspy
+    reply = fast_lm()
+    print("LLM Reply:", reply)
 
 
 def main():
     # init_memgraph()
-    # no! clear_memgraph()
+    # no! cl___ear_memgraph()
 
     # debug_clean_up_speakers_in_paragraph_nodes()
     # add_dbpedia_uris_to_persons()
     # debug_llm()
+    # vector_query_graph("vidx_paragraph_text", "Who has nuclear weapons? ")
     # return
 
     # return merge_duplicate_persons(batch_size=10, max_workers=1)
@@ -1727,7 +1796,7 @@ def main():
     # episode.debug_clean_up_speakers()
 
     pipeline = Pipeline(
-        podcast, max_episodes=4, max_workers=1, skip_num_episodes=3
+        podcast, max_episodes=4, max_workers=4, skip_num_episodes=0
     )
     pipeline.run_podcast()
 
