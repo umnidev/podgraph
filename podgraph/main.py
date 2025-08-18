@@ -52,15 +52,18 @@ fast_lm = dspy.LM(
     # "openai/gpt-4.1-2025-04-14",
     model=os.getenv("OPENAI_FAST_MODEL", "gpt-5-mini-2025-08-07"),
     api_key=os.getenv("OPENAI_API_KEY"),
-    max_completion_tokens=100000,
-    max_tokens=None,
+    # max_completion_tokens=100000,
+    # max_tokens=None,
+    max_tokens=100000,
     temperature=1,
 )
 strong_lm = dspy.LM(
     model=os.getenv("OPENAI_STRONG_MODEL", "gpt-5-2025-08-07"),
     api_key=os.getenv("OPENAI_API_KEY"),
-    max_completion_tokens=100000,
-    max_tokens=None,
+    # max_completion_tokens=100000,
+    # max_tokens=20000,
+    # max_tokens=None,
+    max_tokens=100000,
     temperature=1,
 )
 
@@ -1714,7 +1717,8 @@ def ask_graph():
     # - move to VM, run continually
     #   - add python server for downloads, and configure static IP. (Add firewall on VM)
     # - add frontend
-    # podscript.graphlab.ai
+    # - domain: podgraph.graphlab.ai
+    # - server to host downloads for transcription
     """
     pass
 
@@ -1796,7 +1800,7 @@ def main():
     # episode.debug_clean_up_speakers()
 
     pipeline = Pipeline(
-        podcast, max_episodes=4, max_workers=4, skip_num_episodes=0
+        podcast, max_episodes=1, max_workers=1, skip_num_episodes=0
     )
     pipeline.run_podcast()
 

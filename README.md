@@ -1,7 +1,42 @@
-# podgraph
+# PodGraph
 
-We eat and munch on podcasts, surfing shallow facts and diving for deep patterns. Your favorite podcast now available in ways you wouldn't believe!
+## Run
 
-#### Dependencies
+#### Ensure http server is running:
 
-Depends on Backbone: https://github.com/graphlab-ai/backbone-py
+```bash
+
+cd podgraph/downloads
+python3 -m http.server
+
+# Ensure ngrok reverse proxy is running
+ngrok http 8000
+
+```
+
+#### Run services
+
+```bash
+
+docker compose up -d
+
+```
+
+#### Run import job
+
+```bash
+uv run python main.py
+```
+
+### Todo
+
+- [ ] Move to Hetzner VM
+  - [ ] Copy over Docker volume
+  - [ ] Set up permanent hosting server
+  - [ ] Open port for Memgraph Lab (:3000)
+  - [ ] Set up firewall
+  - [ ] Host frontend
+- [ ] Use podgraph.graphlab.ai domain
+- [ ] Add hosting of downloaded files for transcription
+- [ ] Cronjob
+- [ ] Implement with GQLAlchemy
