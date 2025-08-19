@@ -30,6 +30,7 @@ import concurrent.futures
 import secrets
 import string
 from typing import Dict, List, Tuple
+from utils import cypher_safe_label
 
 
 # memgraph running on host
@@ -776,18 +777,25 @@ class PodcastEpisode:
         self.save()
 
     def extract_entities(self, rerun: bool = False):
-        logging.info(
-            f"Extracting entities for episode {self._properties.get("title")}"
-        )
-
         # get paragraphs
-        query = """
+        query = f"""
+        MATCH (pe:PodcastEpisode)
+        WHERE pe.url = $podcast_episode_url
+        {"AND pe._entities_extracted IS NULL" if not rerun else ""}
         MATCH (p:Paragraph)
         WHERE p.podcast_episode_url = $podcast_episode_url
         RETURN p
         """
+
         records, summary, keys = memgraph_query(
             query, podcast_episode_url=self.url
+        )
+
+        if not records or len(records) == 0:
+            return
+
+        logging.info(
+            f"Extracting entities for episode {self._properties.get("title")}"
         )
 
         for record in records:
@@ -795,6 +803,16 @@ class PodcastEpisode:
             paragraph = Paragraph(properties=properties, podcast_episode=self)
             paragraph.extract_entities(rerun=rerun)
             paragraph.save()
+
+        # store extracted state
+        query = """
+        MATCH (pe:PodcastEpisode)
+        WHERE pe.url = $podcast_episode_url
+        SET pe._entities_extracted = datetime()
+        """
+        records, summary, keys = memgraph_query(
+            query, podcast_episode_url=self.url
+        )
 
     def create_stats(self):
         # word count per episode
@@ -841,6 +859,12 @@ class PodcastEpisode:
             if not text or len(text) < 200:
                 continue
 
+            if properties.get("em_text", "") and not rerun:
+                logging.debug(
+                    f"Embedding already exists for paragraph {record['p'].element_id}. Skipping."
+                )
+                continue
+
             speaker = properties.get("speaker", {}).get(
                 "name", "Unknown Speaker"
             )
@@ -856,6 +880,9 @@ class PodcastEpisode:
 
             paragraphs.append(p)
 
+        if not len(paragraphs):
+            return
+        
         text_inputs = []
         for p in paragraphs:
             # create text input for embedding
@@ -876,7 +903,6 @@ class PodcastEpisode:
 
         # save embeddings to graph
         for p in paragraphs:
-            print(f"Saving embedding for paragraph {p}...")
             if "em_text" in p:
                 query = """
                 MATCH (p:Paragraph)
@@ -888,7 +914,7 @@ class PodcastEpisode:
                     query, id=int(p["id"]), em_text=p["em_text"]
                 )
                 if records and len(records):
-                    logging.info(f"Saved embedding for paragraph {p['id']}.")
+                    logging.info(f"Saved embedding for paragraph {p['id']} {self.url}.")
                 else:
                     logging.warning(
                         f"Failed to save embedding for paragraph {p['id']}."
@@ -923,10 +949,10 @@ class Paragraph:
         text = self._properties["text"]
 
         if not text or not len(text):
-            return logging.info("No text to extract entities from. Skipping.")
+            logging.info("No text to extract entities from. Skipping.")
+            return
 
         if self._properties.get("entities") and not rerun:
-            logging.info("Entities already extracted. Skipping.")
             return
 
         # extract entities using dspy
@@ -937,7 +963,7 @@ class Paragraph:
             extractor = dspy.ChainOfThought(ExtractEntities)
             pred = extractor(text=text)
 
-        self._debug_log_pred(pred)
+        # self._debug_log_pred(pred)
 
         # create extracted entities and relations in the graph
         ner_ids = self._create_entities(pred)
@@ -1010,7 +1036,7 @@ class Paragraph:
             )
             if not existing:
                 query = f"""
-                CREATE (n:{label})
+                CREATE (n:{cypher_safe_label(label)})
                 SET {set_clause}
                 RETURN n
                 """
@@ -1116,7 +1142,7 @@ class Paragraph:
             # return None  # TODO: remove this override
 
             query = f"""
-                MATCH (n:{label})
+                MATCH (n:{cypher_safe_label(label)})
                 WHERE n.dbpedia_uri = $dbpedia_uri
                 RETURN n
             """
@@ -1131,7 +1157,7 @@ class Paragraph:
 
         if name:
             query = f"""
-                MATCH (n:{label})
+                MATCH (n:{cypher_safe_label(label)})
                 WHERE n.name = $name
                 RETURN n
             """
@@ -1140,6 +1166,7 @@ class Paragraph:
                 return records[0]["n"]
 
         return None
+    
 
     def save(self):
         """Save Paragraph node to Memgraph and create relationships."""
@@ -1203,7 +1230,7 @@ class Paragraph:
 
         # Create relationship to Person (SAID)
         speaker_dict = self._properties.get("speaker")
-        if speaker_dict:
+        if speaker_dict and type(speaker_dict) is dict:
             name = speaker_dict.get("name")
             if name:
                 memgraph_query(
@@ -1218,6 +1245,8 @@ class Paragraph:
                     podcast_episode_url=self._podcast_episode.url,
                     name=name,
                 )
+        else:
+            logging.warning(f"No valid speaker information found for paragraph {self._properties['start']}.")
 
 
 class Person:
@@ -1444,7 +1473,7 @@ class Pipeline:
             # episode.create_stats()
 
             # create embeddings for all text
-            episode.create_embeddings(rerun=True)
+            episode.create_embeddings()
 
             # create statistics
 
@@ -1800,7 +1829,7 @@ def main():
     # episode.debug_clean_up_speakers()
 
     pipeline = Pipeline(
-        podcast, max_episodes=1, max_workers=1, skip_num_episodes=0
+        podcast, max_episodes=10, max_workers=1, skip_num_episodes=0
     )
     pipeline.run_podcast()
 

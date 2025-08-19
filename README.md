@@ -36,6 +36,7 @@ uv run python main.py
   - [ ] Open port for Memgraph Lab (:3000)
   - [ ] Set up firewall
   - [ ] Host frontend
+  - [ ] Handle cookies, not so easy on VM
 - [ ] Use podgraph.graphlab.ai domain
 - [ ] Add hosting of downloaded files for transcription
 - [ ] Cronjob
