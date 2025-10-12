@@ -13,3 +13,5 @@ def cypher_safe_label(label: str) -> str:
         raise ValueError(f"Illegal label characters in: {label!r}")
     safe = label.replace("`", "``")
     return f"`{safe}`"
+
+

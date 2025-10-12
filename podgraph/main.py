@@ -40,7 +40,7 @@ memgraph.verify_connectivity()
 logging.basicConfig(
     level=logging.INFO, format="{levelname} - {message}", style="{"
 )
-logging.getLogger("httpx").setLevel(logging.WARNING)  # If using httpx
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logging.getLogger("LiteLLM").setLevel(logging.WARNING)
 
@@ -116,132 +116,6 @@ def memgraph_query(query: str, **params):
     logging.debug(f"Executing query: {query} with params: {params}")
     records, summary, keys = memgraph.execute_query(query, **params)
     return records, summary, keys
-
-
-class Planning:
-    """
-
-    INPUT is a YT channel url
-
-
-    (For each step, store data directly in Kuzu)
-
-    - Create PODCAST item, which contains YT url, title, author, list of episodes
-        - If already exists, continue
-    - CREATE EPISODE item, from each episode in PODCAST episode list
-        - If already exists, skip? Or check if all content is present?
-    - @task Download episode from YT as audio file m4a
-        - INPUT is direct youtube url to episode
-    - @task Get meta of episode (title, people, date, length, description, etc.)
-    - @task Convert m4a to wav
-         - Unless we can download directly as wav
-    - @task Transcribe & diarize audio using Replicate
-    - @task Process transcription, clean up using LLM
-
-    - Store all of above to Kuzu:
-        - Podcast
-            |name
-            |host
-            |etc
-
-
-        - PodcastEpisode
-            |title
-            |num
-            |guest(s)
-            |date
-            |description
-            |length
-            |url
-            |
-            |>> PodcastEpisode-CONTENT->Paragraph(first)
-            |>> Person-IS_GUEST_ON->PodcastEpisode
-            |>> Person-IS_HOST_OF->PodcastEpisode
-
-
-        - Paragraph / Utterance / Speech
-            |text
-            |embedding
-            |timestamp (start/end)
-            |
-            |>> Paragraph-NEXT->Paragraph rel.
-            |>> Paragraph<-SAID-Person
-
-        - Person
-            |name
-            |dbpedia_uri
-            |profession
-            |
-            |>> Paragraph<-SAID-Person
-
-
-    We now have a LEXICAL graph.
-
-    - Then, start to find entities, relationships:
-        - Person
-        - Place
-        - People (eg. amerikanerene, russerne, ukrainere)
-        - Date (Year, specific date)
-        - Organisation
-        - Country
-        - Concept (våpenhvile, energi)
-
-        DBPedia Ontology (add dbpedia_uri (eg. http://dbpedia.org/resource/Odessa) to everything)
-        + Country
-        + City
-        + Place
-        + Person
-        + Organisation
-        + NaturalResource
-        + MilitaryConflict
-        + Treaty
-        + Event
-        + Speech / Utterance
-        + Podcast
-        + Agreement
-        + Newspaper
-        + Politician
-
-        - isPartOf
-        - isClaimedBy
-        - hasMilitaryPresence
-        - isInvolvedInConflict
-        - hasEconomicInterest
-        - proposedAgreement
-        - participatedIn
-        - criticised
-        - supported
-        - occurredIn
-        - origin
-        - transportedThrough
-        - includes
-        - hasPosition
-        - generatedStatement
-        - hasSource
-        - spokenBy
-        - hasTimestamp
-        - hasConfidence
-
-
-    GRAPHICAL USER INTERFACE
-    - showing podcast episodes
-        - easy reading of paragraphs (and easy choice of one sentence, few sentences, full text)
-    - search for topics, entities, where they are mentioned. return text snippets, with links
-      to full text, or directly to podcast episode at timestamp.
-    - semantic search, returning paragraphs that discuss search query
-
-    Return objects:
-    - Paragraph
-        - text
-        - one_sentence
-        - few_sentences
-        - timestamp (start, end)
-        - word by word text (with timestamps)
-        - reference to PodcastEpisode
-        - reference to Person(s)
-        - entities (list of entities mentioned in the paragraph)
-        - triples (list of triples extracted from the paragraph, ie. edges)
-    """
 
 
 class Podcast:
@@ -882,7 +756,7 @@ class PodcastEpisode:
 
         if not len(paragraphs):
             return
-        
+
         text_inputs = []
         for p in paragraphs:
             # create text input for embedding
@@ -914,7 +788,9 @@ class PodcastEpisode:
                     query, id=int(p["id"]), em_text=p["em_text"]
                 )
                 if records and len(records):
-                    logging.info(f"Saved embedding for paragraph {p['id']} {self.url}.")
+                    logging.info(
+                        f"Saved embedding for paragraph {p['id']} {self.url}."
+                    )
                 else:
                     logging.warning(
                         f"Failed to save embedding for paragraph {p['id']}."
@@ -1166,7 +1042,6 @@ class Paragraph:
                 return records[0]["n"]
 
         return None
-    
 
     def save(self):
         """Save Paragraph node to Memgraph and create relationships."""
@@ -1246,7 +1121,9 @@ class Paragraph:
                     name=name,
                 )
         else:
-            logging.warning(f"No valid speaker information found for paragraph {self._properties['start']}.")
+            logging.warning(
+                f"No valid speaker information found for paragraph {self._properties['start']}."
+            )
 
 
 class Person:
@@ -1419,7 +1296,7 @@ class Pipeline:
         # - add stats (word count, sentence count)
         # - √ enrich Person nodes with DBPedia URIs
         # - add audio clips (later)
-        # - cleanup paragraphs from PodcatEpisode properties
+        # - cleanup paragraphs from PodcastEpisode properties
         # - use pydantic models
 
         episodes = self.podcast.PodcastEpisodes
@@ -1474,8 +1351,6 @@ class Pipeline:
 
             # create embeddings for all text
             episode.create_embeddings()
-
-            # create statistics
 
         except Exception as e:
             logging.exception(f"Error processing episode {episode.url}: {e}")
