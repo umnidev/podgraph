@@ -30,6 +30,7 @@ import concurrent.futures
 import secrets
 import string
 from typing import Dict, List, Tuple
+from utils import cypher_safe_label
 
 
 # memgraph running on host
@@ -39,7 +40,7 @@ memgraph.verify_connectivity()
 logging.basicConfig(
     level=logging.INFO, format="{levelname} - {message}", style="{"
 )
-logging.getLogger("httpx").setLevel(logging.WARNING)  # If using httpx
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logging.getLogger("LiteLLM").setLevel(logging.WARNING)
 
@@ -52,15 +53,18 @@ fast_lm = dspy.LM(
     # "openai/gpt-4.1-2025-04-14",
     model=os.getenv("OPENAI_FAST_MODEL", "gpt-5-mini-2025-08-07"),
     api_key=os.getenv("OPENAI_API_KEY"),
-    max_completion_tokens=100000,
-    max_tokens=None,
+    # max_completion_tokens=100000,
+    # max_tokens=None,
+    max_tokens=100000,
     temperature=1,
 )
 strong_lm = dspy.LM(
     model=os.getenv("OPENAI_STRONG_MODEL", "gpt-5-2025-08-07"),
     api_key=os.getenv("OPENAI_API_KEY"),
-    max_completion_tokens=100000,
-    max_tokens=None,
+    # max_completion_tokens=100000,
+    # max_tokens=20000,
+    # max_tokens=None,
+    max_tokens=100000,
     temperature=1,
 )
 
@@ -112,132 +116,6 @@ def memgraph_query(query: str, **params):
     logging.debug(f"Executing query: {query} with params: {params}")
     records, summary, keys = memgraph.execute_query(query, **params)
     return records, summary, keys
-
-
-class Planning:
-    """
-
-    INPUT is a YT channel url
-
-
-    (For each step, store data directly in Kuzu)
-
-    - Create PODCAST item, which contains YT url, title, author, list of episodes
-        - If already exists, continue
-    - CREATE EPISODE item, from each episode in PODCAST episode list
-        - If already exists, skip? Or check if all content is present?
-    - @task Download episode from YT as audio file m4a
-        - INPUT is direct youtube url to episode
-    - @task Get meta of episode (title, people, date, length, description, etc.)
-    - @task Convert m4a to wav
-         - Unless we can download directly as wav
-    - @task Transcribe & diarize audio using Replicate
-    - @task Process transcription, clean up using LLM
-
-    - Store all of above to Kuzu:
-        - Podcast
-            |name
-            |host
-            |etc
-
-
-        - PodcastEpisode
-            |title
-            |num
-            |guest(s)
-            |date
-            |description
-            |length
-            |url
-            |
-            |>> PodcastEpisode-CONTENT->Paragraph(first)
-            |>> Person-IS_GUEST_ON->PodcastEpisode
-            |>> Person-IS_HOST_OF->PodcastEpisode
-
-
-        - Paragraph / Utterance / Speech
-            |text
-            |embedding
-            |timestamp (start/end)
-            |
-            |>> Paragraph-NEXT->Paragraph rel.
-            |>> Paragraph<-SAID-Person
-
-        - Person
-            |name
-            |dbpedia_uri
-            |profession
-            |
-            |>> Paragraph<-SAID-Person
-
-
-    We now have a LEXICAL graph.
-
-    - Then, start to find entities, relationships:
-        - Person
-        - Place
-        - People (eg. amerikanerene, russerne, ukrainere)
-        - Date (Year, specific date)
-        - Organisation
-        - Country
-        - Concept (våpenhvile, energi)
-
-        DBPedia Ontology (add dbpedia_uri (eg. http://dbpedia.org/resource/Odessa) to everything)
-        + Country
-        + City
-        + Place
-        + Person
-        + Organisation
-        + NaturalResource
-        + MilitaryConflict
-        + Treaty
-        + Event
-        + Speech / Utterance
-        + Podcast
-        + Agreement
-        + Newspaper
-        + Politician
-
-        - isPartOf
-        - isClaimedBy
-        - hasMilitaryPresence
-        - isInvolvedInConflict
-        - hasEconomicInterest
-        - proposedAgreement
-        - participatedIn
-        - criticised
-        - supported
-        - occurredIn
-        - origin
-        - transportedThrough
-        - includes
-        - hasPosition
-        - generatedStatement
-        - hasSource
-        - spokenBy
-        - hasTimestamp
-        - hasConfidence
-
-
-    GRAPHICAL USER INTERFACE
-    - showing podcast episodes
-        - easy reading of paragraphs (and easy choice of one sentence, few sentences, full text)
-    - search for topics, entities, where they are mentioned. return text snippets, with links
-      to full text, or directly to podcast episode at timestamp.
-    - semantic search, returning paragraphs that discuss search query
-
-    Return objects:
-    - Paragraph
-        - text
-        - one_sentence
-        - few_sentences
-        - timestamp (start, end)
-        - word by word text (with timestamps)
-        - reference to PodcastEpisode
-        - reference to Person(s)
-        - entities (list of entities mentioned in the paragraph)
-        - triples (list of triples extracted from the paragraph, ie. edges)
-    """
 
 
 class Podcast:
@@ -773,18 +651,25 @@ class PodcastEpisode:
         self.save()
 
     def extract_entities(self, rerun: bool = False):
-        logging.info(
-            f"Extracting entities for episode {self._properties.get("title")}"
-        )
-
         # get paragraphs
-        query = """
+        query = f"""
+        MATCH (pe:PodcastEpisode)
+        WHERE pe.url = $podcast_episode_url
+        {"AND pe._entities_extracted IS NULL" if not rerun else ""}
         MATCH (p:Paragraph)
         WHERE p.podcast_episode_url = $podcast_episode_url
         RETURN p
         """
+
         records, summary, keys = memgraph_query(
             query, podcast_episode_url=self.url
+        )
+
+        if not records or len(records) == 0:
+            return
+
+        logging.info(
+            f"Extracting entities for episode {self._properties.get("title")}"
         )
 
         for record in records:
@@ -792,6 +677,16 @@ class PodcastEpisode:
             paragraph = Paragraph(properties=properties, podcast_episode=self)
             paragraph.extract_entities(rerun=rerun)
             paragraph.save()
+
+        # store extracted state
+        query = """
+        MATCH (pe:PodcastEpisode)
+        WHERE pe.url = $podcast_episode_url
+        SET pe._entities_extracted = datetime()
+        """
+        records, summary, keys = memgraph_query(
+            query, podcast_episode_url=self.url
+        )
 
     def create_stats(self):
         # word count per episode
@@ -838,6 +733,12 @@ class PodcastEpisode:
             if not text or len(text) < 200:
                 continue
 
+            if properties.get("em_text", "") and not rerun:
+                logging.debug(
+                    f"Embedding already exists for paragraph {record['p'].element_id}. Skipping."
+                )
+                continue
+
             speaker = properties.get("speaker", {}).get(
                 "name", "Unknown Speaker"
             )
@@ -852,6 +753,9 @@ class PodcastEpisode:
             }
 
             paragraphs.append(p)
+
+        if not len(paragraphs):
+            return
 
         text_inputs = []
         for p in paragraphs:
@@ -873,7 +777,6 @@ class PodcastEpisode:
 
         # save embeddings to graph
         for p in paragraphs:
-            print(f"Saving embedding for paragraph {p}...")
             if "em_text" in p:
                 query = """
                 MATCH (p:Paragraph)
@@ -885,7 +788,9 @@ class PodcastEpisode:
                     query, id=int(p["id"]), em_text=p["em_text"]
                 )
                 if records and len(records):
-                    logging.info(f"Saved embedding for paragraph {p['id']}.")
+                    logging.info(
+                        f"Saved embedding for paragraph {p['id']} {self.url}."
+                    )
                 else:
                     logging.warning(
                         f"Failed to save embedding for paragraph {p['id']}."
@@ -920,10 +825,10 @@ class Paragraph:
         text = self._properties["text"]
 
         if not text or not len(text):
-            return logging.info("No text to extract entities from. Skipping.")
+            logging.info("No text to extract entities from. Skipping.")
+            return
 
         if self._properties.get("entities") and not rerun:
-            logging.info("Entities already extracted. Skipping.")
             return
 
         # extract entities using dspy
@@ -934,7 +839,7 @@ class Paragraph:
             extractor = dspy.ChainOfThought(ExtractEntities)
             pred = extractor(text=text)
 
-        self._debug_log_pred(pred)
+        # self._debug_log_pred(pred)
 
         # create extracted entities and relations in the graph
         ner_ids = self._create_entities(pred)
@@ -1007,7 +912,7 @@ class Paragraph:
             )
             if not existing:
                 query = f"""
-                CREATE (n:{label})
+                CREATE (n:{cypher_safe_label(label)})
                 SET {set_clause}
                 RETURN n
                 """
@@ -1113,7 +1018,7 @@ class Paragraph:
             # return None  # TODO: remove this override
 
             query = f"""
-                MATCH (n:{label})
+                MATCH (n:{cypher_safe_label(label)})
                 WHERE n.dbpedia_uri = $dbpedia_uri
                 RETURN n
             """
@@ -1128,7 +1033,7 @@ class Paragraph:
 
         if name:
             query = f"""
-                MATCH (n:{label})
+                MATCH (n:{cypher_safe_label(label)})
                 WHERE n.name = $name
                 RETURN n
             """
@@ -1200,7 +1105,7 @@ class Paragraph:
 
         # Create relationship to Person (SAID)
         speaker_dict = self._properties.get("speaker")
-        if speaker_dict:
+        if speaker_dict and type(speaker_dict) is dict:
             name = speaker_dict.get("name")
             if name:
                 memgraph_query(
@@ -1215,6 +1120,10 @@ class Paragraph:
                     podcast_episode_url=self._podcast_episode.url,
                     name=name,
                 )
+        else:
+            logging.warning(
+                f"No valid speaker information found for paragraph {self._properties['start']}."
+            )
 
 
 class Person:
@@ -1387,7 +1296,7 @@ class Pipeline:
         # - add stats (word count, sentence count)
         # - √ enrich Person nodes with DBPedia URIs
         # - add audio clips (later)
-        # - cleanup paragraphs from PodcatEpisode properties
+        # - cleanup paragraphs from PodcastEpisode properties
         # - use pydantic models
 
         episodes = self.podcast.PodcastEpisodes
@@ -1441,9 +1350,7 @@ class Pipeline:
             # episode.create_stats()
 
             # create embeddings for all text
-            episode.create_embeddings(rerun=True)
-
-            # create statistics
+            episode.create_embeddings()
 
         except Exception as e:
             logging.exception(f"Error processing episode {episode.url}: {e}")
@@ -1714,7 +1621,8 @@ def ask_graph():
     # - move to VM, run continually
     #   - add python server for downloads, and configure static IP. (Add firewall on VM)
     # - add frontend
-    # podscript.graphlab.ai
+    # - domain: podgraph.graphlab.ai
+    # - server to host downloads for transcription
     """
     pass
 
@@ -1796,7 +1704,7 @@ def main():
     # episode.debug_clean_up_speakers()
 
     pipeline = Pipeline(
-        podcast, max_episodes=4, max_workers=4, skip_num_episodes=0
+        podcast, max_episodes=10, max_workers=1, skip_num_episodes=0
     )
     pipeline.run_podcast()
 
